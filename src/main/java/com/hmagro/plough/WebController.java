@@ -2,6 +2,10 @@ package com.hmagro.plough;
 import org.springframework.stereotype.Controller; import org.springframework.ui.Model; import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import java.time.LocalDate; import java.time.LocalDateTime; import java.math.BigDecimal; import java.util.*; import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
+import org.apache.poi.ss.usermodel.*;
+import java.io.InputStream;
+import java.io.IOException;
 @Controller
 public class WebController {
  private final PartRepository parts; private final MaterialRepository materials; private final WorkOrderRepository orders; private final StageLogRepository logs; private final ProductBomRepository boms; private final BomItemRepository bomItems; private final PartStockRepository partStocks; private final MaterialReservationRepository reservations; private final MaterialIssueRepository issues; private final MaterialIssueLineRepository issueLines;
@@ -89,6 +93,44 @@ public class WebController {
   if(st.getId()!=null && onHandQty.compareTo(st.getReservedQty()==null?BigDecimal.ZERO:st.getReservedQty())<0){ra.addFlashAttribute("error","Physical stock cannot be set below the quantity already reserved.");return "redirect:/inventory";}
   st.setPartId(p.getId());st.setOnHandQty(onHandQty);st.setUnit(unit);st.setLocation(location);partStocks.save(st);ra.addFlashAttribute("message","Component stock balance updated.");return "redirect:/inventory";
  }
+ @PostMapping("/inventory/import") @Transactional public String importComponentStock(@RequestParam("file") MultipartFile file,RedirectAttributes ra){
+  if(file==null||file.isEmpty()){ra.addFlashAttribute("error","Choose the completed Component Inventory Excel template first.");return "redirect:/inventory";}
+  String filename=file.getOriginalFilename()==null?"":file.getOriginalFilename().toLowerCase(Locale.ROOT);
+  if(!filename.endsWith(".xlsx")){ra.addFlashAttribute("error","Please upload an .xlsx Excel workbook using the HM Agro template.");return "redirect:/inventory";}
+  List<String> errors=new ArrayList<>();List<StockImportRow> rows=new ArrayList<>();Set<String> seen=new HashSet<>();
+  Map<String,Part> partByNo=new HashMap<>();for(Part p:parts.findAll())if(p.getPartNo()!=null)partByNo.put(p.getPartNo().trim().toUpperCase(Locale.ROOT),p);
+  Set<String> allowedUnits=Set.of("Nos","Set","Pair","Kg","Gram","Meter","Feet","Litre");
+  try(InputStream in=file.getInputStream();Workbook wb=WorkbookFactory.create(in)){
+   Sheet sheet=wb.getSheet("Inventory Upload");if(sheet==null)sheet=wb.getNumberOfSheets()>0?wb.getSheetAt(0):null;
+   if(sheet==null){ra.addFlashAttribute("error","The workbook does not contain an Inventory Upload sheet.");return "redirect:/inventory";}
+   DataFormatter fmt=new DataFormatter();Row header=sheet.getRow(0);Map<String,Integer> cols=new HashMap<>();
+   if(header!=null)for(Cell c:header){String h=fmt.formatCellValue(c).trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]","");if(!h.isBlank())cols.put(h,c.getColumnIndex());}
+   Integer partNoCol=cols.get("partno"),qtyCol=cols.get("physicalqty"),unitCol=cols.get("unit"),locCol=cols.get("location"),nameCol=cols.get("partname");
+   if(partNoCol==null||qtyCol==null||unitCol==null){ra.addFlashAttribute("error","Required headers are missing. Use the template headers: Part No, Part Name, Physical Qty, Unit, Location.");return "redirect:/inventory";}
+   for(int ri=1;ri<=sheet.getLastRowNum();ri++){
+    Row r=sheet.getRow(ri);if(r==null)continue;
+    String partNo=cell(fmt,r,partNoCol),qtyText=cell(fmt,r,qtyCol),unit=cell(fmt,r,unitCol),location=locCol==null?"":cell(fmt,r,locCol),partName=nameCol==null?"":cell(fmt,r,nameCol);
+    if(partNo.isBlank()&&qtyText.isBlank()&&unit.isBlank()&&location.isBlank()&&partName.isBlank())continue;
+    int excelRow=ri+1;String key=partNo.trim().toUpperCase(Locale.ROOT);
+    if(key.isBlank()){errors.add("Row "+excelRow+": Part No is required.");continue;}
+    if(!seen.add(key)){errors.add("Row "+excelRow+": duplicate Part No "+partNo+" in this file.");continue;}
+    Part part=partByNo.get(key);if(part==null){errors.add("Row "+excelRow+": Part No "+partNo+" was not found in Parts Master.");continue;}
+    BigDecimal qty;try{qty=new BigDecimal(qtyText.trim().replace(",",""));}catch(Exception ex){errors.add("Row "+excelRow+": Physical Qty must be a valid number.");continue;}
+    if(qty.compareTo(BigDecimal.ZERO)<0){errors.add("Row "+excelRow+": Physical Qty cannot be negative.");continue;}
+    if(unit.isBlank()||allowedUnits.stream().noneMatch(u->u.equalsIgnoreCase(unit.trim()))){errors.add("Row "+excelRow+": Unit must be one of "+String.join(", ",allowedUnits)+".");continue;}
+    PartStock existing=partStocks.findByPartId(part.getId()).orElse(null);BigDecimal reserved=existing==null||existing.getReservedQty()==null?BigDecimal.ZERO:existing.getReservedQty();
+    if(qty.compareTo(reserved)<0){errors.add("Row "+excelRow+": quantity for "+partNo+" is below its reserved quantity ("+reserved+").");continue;}
+    if(existing!=null&&reserved.compareTo(BigDecimal.ZERO)>0&&existing.getUnit()!=null&&!existing.getUnit().equalsIgnoreCase(unit.trim())){errors.add("Row "+excelRow+": unit for "+partNo+" cannot change while stock is reserved.");continue;}
+    rows.add(new StockImportRow(part,qty,unit.trim(),location.trim()));
+   }
+   if(rows.isEmpty()&&errors.isEmpty()){ra.addFlashAttribute("error","No inventory rows found. Add records below the header row and upload again.");return "redirect:/inventory";}
+  }catch(Exception ex){ra.addFlashAttribute("error","Could not read the Excel file. Use the supplied .xlsx template and check that it is not password-protected.");return "redirect:/inventory";}
+  if(!errors.isEmpty()){ra.addFlashAttribute("error","Import cancelled — no stock balances were changed. "+String.join(" | ",errors));return "redirect:/inventory";}
+  for(StockImportRow row:rows){PartStock st=partStocks.findByPartId(row.part().getId()).orElseGet(PartStock::new);st.setPartId(row.part().getId());st.setOnHandQty(row.qty());st.setUnit(row.unit());st.setLocation(row.location());partStocks.save(st);}
+  ra.addFlashAttribute("message","Excel import completed. "+rows.size()+" component stock balances were saved. Existing balances were replaced with the physical quantities in the file; reserved quantities were preserved.");return "redirect:/inventory";
+ }
+ private static String cell(DataFormatter fmt,Row row,Integer col){if(col==null)return "";Cell c=row.getCell(col,Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);return c==null?"":fmt.formatCellValue(c).trim();}
+ private record StockImportRow(Part part,BigDecimal qty,String unit,String location){}
  @PostMapping("/production/{id}/reserve") @Transactional public String reserveMaterials(@PathVariable Long id,RedirectAttributes ra){
   WorkOrder o=orders.findById(id).orElseThrow();var bom=boms.findByProductModelIgnoreCase(o.getProductModel()==null?"":o.getProductModel());
   if(bom.isEmpty()){ra.addFlashAttribute("error","No BOM is linked to this production order.");return "redirect:/production/"+id;}

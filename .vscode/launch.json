@@ -1,0 +1,14 @@
+{
+    "configurations": [
+        {
+            "type": "java",
+            "name": "Spring Boot-HmAgroApplication<com.hmagro-hm-agro-plough>",
+            "request": "launch",
+            "cwd": "${workspaceFolder}",
+            "mainClass": "com.hmagro.plough.HmAgroApplication",
+            "projectName": "com.hmagro-hm-agro-plough",
+            "args": "",
+            "envFile": "${workspaceFolder}/.env"
+        }
+    ]
+}
