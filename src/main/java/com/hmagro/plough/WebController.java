@@ -1,0 +1,128 @@
+package com.hmagro.plough;
+import org.springframework.stereotype.Controller; import org.springframework.ui.Model; import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+import java.time.LocalDate; import java.time.LocalDateTime; import java.math.BigDecimal; import java.util.*; import org.springframework.transaction.annotation.Transactional;
+@Controller
+public class WebController {
+ private final PartRepository parts; private final MaterialRepository materials; private final WorkOrderRepository orders; private final StageLogRepository logs; private final ProductBomRepository boms; private final BomItemRepository bomItems; private final PartStockRepository partStocks; private final MaterialReservationRepository reservations; private final MaterialIssueRepository issues; private final MaterialIssueLineRepository issueLines;
+ private static final List<String> STAGES=List.of("Material Planning","Cutting","Drilling","Bending / Forming","Machining","Fabrication","Welding","Sub-Assembly","Final Assembly","Quality Inspection","Painting","Tagging","Finished Goods");
+ public WebController(PartRepository p,MaterialRepository m,WorkOrderRepository o,StageLogRepository l,ProductBomRepository b, BomItemRepository bi, PartStockRepository ps, MaterialReservationRepository mr, MaterialIssueRepository ir, MaterialIssueLineRepository il){parts=p;materials=m;orders=o;logs=l;boms=b;bomItems=bi;partStocks=ps;reservations=mr;issues=ir;issueLines=il;}
+ @GetMapping("/") public String dashboard(Model model){
+  model.addAttribute("partCount",parts.count()); model.addAttribute("materialCount",materials.count());
+  model.addAttribute("orderCount",orders.count()); model.addAttribute("activeOrders",orders.findAll().stream().filter(o->!"Completed".equals(o.getStatus())).count());
+  model.addAttribute("lowStock",materials.findAll().stream().filter(m->m.getStockQty()!=null && m.getReorderLevel()!=null && m.getStockQty().compareTo(m.getReorderLevel())<=0).toList());
+  model.addAttribute("orders",orders.findAll()); model.addAttribute("stages",STAGES); return "dashboard";
+ }
+ @GetMapping("/parts") public String parts(@RequestParam(required=false) String q,Model model){
+  model.addAttribute("parts",q==null||q.isBlank()?parts.findAll():parts.findByNameContainingIgnoreCaseOrPartNoContainingIgnoreCase(q,q));
+  model.addAttribute("q",q); return "parts";
+ }
+ @GetMapping("/parts/new") public String newPart(Model m){m.addAttribute("part",new Part());return "part-form";}
+ @PostMapping("/parts/save") public String savePart(@ModelAttribute Part p,RedirectAttributes ra){parts.save(p);ra.addFlashAttribute("message","Part saved successfully.");return "redirect:/parts";}
+ @GetMapping("/parts/{id}/edit") public String editPart(@PathVariable Long id,Model m){m.addAttribute("part",parts.findById(id).orElseThrow());return "part-form";}
+ @PostMapping("/parts/{id}/delete") public String deletePart(@PathVariable Long id){parts.deleteById(id);return "redirect:/parts";}
+ @GetMapping("/materials") public String materials(Model m){m.addAttribute("materials",materials.findAll());return "materials";}
+ @GetMapping("/materials/new") public String newMaterial(Model m){m.addAttribute("material",new Material());return "material-form";}
+ @PostMapping("/materials/save") public String saveMaterial(@ModelAttribute Material x){materials.save(x);return "redirect:/materials";}
+ @GetMapping("/materials/{id}/edit") public String editMaterial(@PathVariable Long id,Model m){m.addAttribute("material",materials.findById(id).orElseThrow());return "material-form";}
+ @PostMapping("/materials/{id}/delete") public String deleteMaterial(@PathVariable Long id){materials.deleteById(id);return "redirect:/materials";}
+ @GetMapping("/procurement") public String procurement(Model m){
+  List<Material> all=materials.findAll();
+  m.addAttribute("materials",all);
+  m.addAttribute("lowStock",all.stream().filter(x->x.getStockQty()!=null && x.getReorderLevel()!=null && x.getStockQty().compareTo(x.getReorderLevel())<=0).toList());
+  m.addAttribute("materialCount",all.size()); return "procurement";
+ }
+ @GetMapping("/quality") public String quality(Model m){
+  List<WorkOrder> all=orders.findAll();
+  m.addAttribute("orders",all.stream().filter(o->o.getCurrentStage()!=null && (o.getCurrentStage().equals("Quality Inspection") || o.getCurrentStage().equals("Final Assembly"))).toList());
+  m.addAttribute("allOrders",all); m.addAttribute("logs",logs.findAll().stream().filter(l->"Quality Inspection".equals(l.getStage())).toList()); return "quality";
+ }
+ @GetMapping("/finishing") public String finishing(Model m){
+  List<WorkOrder> all=orders.findAll();
+  m.addAttribute("orders",all.stream().filter(o->o.getCurrentStage()!=null && List.of("Painting","Tagging","Finished Goods").contains(o.getCurrentStage())).toList());
+  m.addAttribute("allOrders",all); m.addAttribute("logs",logs.findAll().stream().filter(l->List.of("Painting","Tagging").contains(l.getStage())).toList()); return "finishing";
+ }
+
+ @GetMapping("/bom") public String bomList(Model m){m.addAttribute("boms",boms.findAll());m.addAttribute("bomCounts",bomItems.findAll());return "bom";}
+ @GetMapping("/bom/new") public String newBom(Model m){m.addAttribute("bom",new ProductBom());return "bom-form";}
+ @PostMapping("/bom/save") public String saveBom(@ModelAttribute ProductBom b){boms.save(b);return "redirect:/bom";}
+ @GetMapping("/bom/{id}") public String bomDetail(@PathVariable Long id,Model m){ProductBom b=boms.findById(id).orElseThrow();m.addAttribute("bom",b);m.addAttribute("items",bomItems.findByBomIdOrderByPartNameAsc(id));m.addAttribute("parts",parts.findAll());m.addAttribute("item",new BomItem());return "bom-detail";}
+ @PostMapping("/bom/{id}/items") public String addBomItem(@PathVariable Long id,@RequestParam Long partId,@RequestParam java.math.BigDecimal quantityPerUnit,@RequestParam(defaultValue="Nos") String unit,@RequestParam(required=false) String notes,RedirectAttributes ra){if(quantityPerUnit==null||quantityPerUnit.compareTo(BigDecimal.ZERO)<=0){ra.addFlashAttribute("error","Quantity per plough must be greater than zero.");return "redirect:/bom/"+id;}if(bomItems.existsByBomIdAndPartId(id,partId)){ra.addFlashAttribute("error","This part is already included in the BOM. Edit the existing line instead of adding a duplicate.");return "redirect:/bom/"+id;}Part p=parts.findById(partId).orElseThrow();BomItem i=new BomItem();i.setBomId(id);i.setPartId(partId);i.setPartNo(p.getPartNo());i.setPartName(p.getName());i.setQuantityPerUnit(quantityPerUnit);i.setUnit(unit);i.setNotes(notes);bomItems.save(i);return "redirect:/bom/"+id;}
+ @PostMapping("/bom/{bomId}/items/{itemId}/delete") public String deleteBomItem(@PathVariable Long bomId,@PathVariable Long itemId){bomItems.deleteById(itemId);return "redirect:/bom/"+bomId;}
+ @GetMapping("/production") public String production(Model m){m.addAttribute("orders",orders.findAll());return "production";}
+ @GetMapping("/production/new") public String newOrder(Model m){WorkOrder o=new WorkOrder();o.setOrderNo("WO-"+(System.currentTimeMillis()%1000000));o.setTargetDate(LocalDate.now().plusDays(14));m.addAttribute("order",o);return "order-form";}
+ @PostMapping("/production/save") public String saveOrder(@ModelAttribute WorkOrder o){if(o.getStatus()==null)o.setStatus("Planning");orders.save(o);return "redirect:/production";}
+ @GetMapping("/production/{id}") public String orderDetail(@PathVariable Long id,Model m){WorkOrder o=orders.findById(id).orElseThrow();m.addAttribute("order",o);m.addAttribute("stages",STAGES);m.addAttribute("logs",logs.findByWorkOrderIdOrderByUpdatedAtDesc(id));
+  var bom=boms.findByProductModelIgnoreCase(o.getProductModel()==null?"":o.getProductModel());
+  List<BomItem> requirements=bom.map(x->bomItems.findByBomIdOrderByPartNameAsc(x.getId())).orElse(List.of());
+  m.addAttribute("bom",bom.orElse(null));m.addAttribute("requirements",requirements);
+  Map<Long,java.math.BigDecimal> requiredQty=new HashMap<>();
+  for(BomItem bi:requirements) requiredQty.put(bi.getId(),bi.getQuantityPerUnit().multiply(java.math.BigDecimal.valueOf(o.getPlannedQty()==null?0:o.getPlannedQty())));
+  m.addAttribute("requiredQty",requiredQty);
+  List<MaterialReservation> orderReservations=reservations.findByWorkOrderIdOrderByPartNameAsc(id);
+  Map<Long,BigDecimal> ownReservedByPart=new HashMap<>();for(MaterialReservation r:orderReservations)if("RESERVED".equals(r.getStatus()))ownReservedByPart.merge(r.getPartId(),r.getReservedQty()==null?BigDecimal.ZERO:r.getReservedQty(),BigDecimal::add);
+  List<MaterialIssue> orderIssues=issues.findByWorkOrderIdOrderByIssuedAtDesc(id);Map<Long,BigDecimal> issuedByPart=new HashMap<>();for(MaterialIssue issue:orderIssues)for(MaterialIssueLine line:issueLines.findByIssueId(issue.getId()))issuedByPart.merge(line.getPartId(),line.getIssuedQty()==null?BigDecimal.ZERO:line.getIssuedQty(),BigDecimal::add);
+  List<StockCheckRow> stockRows=new ArrayList<>();
+  for(BomItem bi:requirements){BigDecimal req=requiredQty.get(bi.getId());PartStock ps=partStocks.findByPartId(bi.getPartId()).orElse(null);BigDecimal on=ps==null||ps.getOnHandQty()==null?BigDecimal.ZERO:ps.getOnHandQty();BigDecimal res=ps==null||ps.getReservedQty()==null?BigDecimal.ZERO:ps.getReservedQty();BigDecimal av=on.subtract(res);BigDecimal own=ownReservedByPart.getOrDefault(bi.getPartId(),BigDecimal.ZERO);BigDecimal issued=issuedByPart.getOrDefault(bi.getPartId(),BigDecimal.ZERO);stockRows.add(new StockCheckRow(bi,req,on,res,av,own,issued,bi.getUnit(),ps==null?bi.getUnit():ps.getUnit()));}
+  m.addAttribute("stockRows",stockRows);m.addAttribute("reservations",orderReservations);m.addAttribute("issues",orderIssues);
+  m.addAttribute("hasActiveReservation",reservations.existsByWorkOrderIdAndStatus(id,"RESERVED"));
+  Map<Long,List<MaterialIssueLine>> issueLineMap=new HashMap<>();for(MaterialIssue issue:issues.findByWorkOrderIdOrderByIssuedAtDesc(id))issueLineMap.put(issue.getId(),issueLines.findByIssueId(issue.getId()));m.addAttribute("issueLineMap",issueLineMap);
+  return "order-detail";}
+ @GetMapping("/material-planning") public String materialPlanning(Model m){
+  List<MaterialPlanningRow> rows=new ArrayList<>(); int totalShortageLines=0; int ordersWithoutBom=0;
+  for(WorkOrder o:orders.findAll()){
+   if("Completed".equalsIgnoreCase(o.getStatus())) continue;
+   var bom=boms.findByProductModelIgnoreCase(o.getProductModel()==null?"":o.getProductModel());
+   if(bom.isEmpty()){ordersWithoutBom++;rows.add(new MaterialPlanningRow(o,0,0,false,reservations.existsByWorkOrderIdAndStatus(o.getId(),"RESERVED"),!issues.findByWorkOrderIdOrderByIssuedAtDesc(o.getId()).isEmpty()));continue;}
+   List<BomItem> lines=bomItems.findByBomIdOrderByPartNameAsc(bom.get().getId()); int shortages=0;
+   Map<Long,BigDecimal> ownReserved=new HashMap<>();for(MaterialReservation rr:reservations.findByWorkOrderIdOrderByPartNameAsc(o.getId()))if("RESERVED".equals(rr.getStatus()))ownReserved.merge(rr.getPartId(),rr.getReservedQty()==null?BigDecimal.ZERO:rr.getReservedQty(),BigDecimal::add);
+   List<MaterialIssue> orderIssues=issues.findByWorkOrderIdOrderByIssuedAtDesc(o.getId());Map<Long,BigDecimal> issuedByPart=new HashMap<>();for(MaterialIssue issue:orderIssues)for(MaterialIssueLine line:issueLines.findByIssueId(issue.getId()))issuedByPart.merge(line.getPartId(),line.getIssuedQty()==null?BigDecimal.ZERO:line.getIssuedQty(),BigDecimal::add);
+   for(BomItem bi:lines){BigDecimal req=bi.getQuantityPerUnit().multiply(BigDecimal.valueOf(o.getPlannedQty()==null?0:o.getPlannedQty()));PartStock st=partStocks.findByPartId(bi.getPartId()).orElse(null);BigDecimal available=st==null?BigDecimal.ZERO:st.getAvailableQty().add(ownReserved.getOrDefault(bi.getPartId(),BigDecimal.ZERO)).add(issuedByPart.getOrDefault(bi.getPartId(),BigDecimal.ZERO));boolean unitMismatch=st!=null&&st.getUnit()!=null&&bi.getUnit()!=null&&!st.getUnit().equalsIgnoreCase(bi.getUnit());if(unitMismatch||available.compareTo(req)<0)shortages++;}
+   totalShortageLines+=shortages;rows.add(new MaterialPlanningRow(o,lines.size(),shortages,true,reservations.existsByWorkOrderIdAndStatus(o.getId(),"RESERVED"),!orderIssues.isEmpty()));
+  }
+  m.addAttribute("rows",rows);m.addAttribute("totalOrders",rows.size());m.addAttribute("totalShortageLines",totalShortageLines);m.addAttribute("ordersWithoutBom",ordersWithoutBom);return "material-planning";
+ }
+ @GetMapping("/inventory") public String partInventory(Model m){List<Part> allParts=parts.findAll();Map<Long,Part> partMap=new HashMap<>();for(Part p:allParts)partMap.put(p.getId(),p);m.addAttribute("parts",allParts);m.addAttribute("partMap",partMap);m.addAttribute("stocks",partStocks.findAll());return "inventory";}
+ @PostMapping("/inventory/stock") @Transactional public String savePartStock(@RequestParam Long partId,@RequestParam BigDecimal onHandQty,@RequestParam(defaultValue="Nos") String unit,@RequestParam(required=false) String location,RedirectAttributes ra){
+  if(onHandQty==null||onHandQty.compareTo(BigDecimal.ZERO)<0){ra.addFlashAttribute("error","On-hand stock cannot be negative.");return "redirect:/inventory";}
+  Part p=parts.findById(partId).orElseThrow();PartStock st=partStocks.findByPartId(partId).orElseGet(PartStock::new);
+  if(st.getId()!=null && onHandQty.compareTo(st.getReservedQty()==null?BigDecimal.ZERO:st.getReservedQty())<0){ra.addFlashAttribute("error","Physical stock cannot be set below the quantity already reserved.");return "redirect:/inventory";}
+  st.setPartId(p.getId());st.setOnHandQty(onHandQty);st.setUnit(unit);st.setLocation(location);partStocks.save(st);ra.addFlashAttribute("message","Component stock balance updated.");return "redirect:/inventory";
+ }
+ @PostMapping("/production/{id}/reserve") @Transactional public String reserveMaterials(@PathVariable Long id,RedirectAttributes ra){
+  WorkOrder o=orders.findById(id).orElseThrow();var bom=boms.findByProductModelIgnoreCase(o.getProductModel()==null?"":o.getProductModel());
+  if(bom.isEmpty()){ra.addFlashAttribute("error","No BOM is linked to this production order.");return "redirect:/production/"+id;}
+  if(reservations.existsByWorkOrderIdAndStatus(id,"RESERVED")){ra.addFlashAttribute("error","Materials are already reserved for this order.");return "redirect:/production/"+id;}
+  if(!issues.findByWorkOrderIdOrderByIssuedAtDesc(id).isEmpty()){ra.addFlashAttribute("error","Materials have already been issued for this order. A second full reservation is blocked to prevent duplicate issue.");return "redirect:/production/"+id;}
+  List<BomItem> lines=bomItems.findByBomIdOrderByPartNameAsc(bom.get().getId());if(lines.isEmpty()){ra.addFlashAttribute("error","The linked BOM has no component lines.");return "redirect:/production/"+id;}
+  Map<Long,BigDecimal> requiredByPart=new LinkedHashMap<>();Map<Long,BomItem> representative=new LinkedHashMap<>();
+  for(BomItem bi:lines){requiredByPart.merge(bi.getPartId(),bi.getQuantityPerUnit().multiply(BigDecimal.valueOf(o.getPlannedQty()==null?0:o.getPlannedQty())),BigDecimal::add);representative.putIfAbsent(bi.getPartId(),bi);}
+  List<String> shortages=new ArrayList<>();
+  for(Long partId:requiredByPart.keySet()){
+   BomItem bi=representative.get(partId);BigDecimal req=requiredByPart.get(partId);PartStock st=partStocks.findByPartId(partId).orElse(null);BigDecimal av=st==null?BigDecimal.ZERO:st.getAvailableQty();
+   if(st!=null && st.getUnit()!=null && bi.getUnit()!=null && !st.getUnit().equalsIgnoreCase(bi.getUnit())) shortages.add(bi.getPartNo()+" unit mismatch (stock: "+st.getUnit()+", BOM: "+bi.getUnit()+")");
+   else if(av.compareTo(req)<0)shortages.add(bi.getPartNo()+" short by "+req.subtract(av)+" "+bi.getUnit());
+  }
+  if(!shortages.isEmpty()){ra.addFlashAttribute("error","Reservation not created. Resolve these issues first: "+String.join("; ",shortages)+".");return "redirect:/production/"+id;}
+  for(Long partId:requiredByPart.keySet()){
+   BomItem bi=representative.get(partId);BigDecimal req=requiredByPart.get(partId);PartStock st=partStocks.findByPartId(partId).orElseThrow();st.setReservedQty((st.getReservedQty()==null?BigDecimal.ZERO:st.getReservedQty()).add(req));partStocks.save(st);
+   MaterialReservation r=new MaterialReservation();r.setWorkOrderId(id);r.setPartId(partId);r.setPartNo(bi.getPartNo());r.setPartName(bi.getPartName());r.setUnit(bi.getUnit());r.setRequiredQty(req);r.setReservedQty(req);r.setStatus("RESERVED");reservations.save(r);
+  }
+  ra.addFlashAttribute("message","All BOM components have been reserved for this production order.");return "redirect:/production/"+id;
+ }
+ @PostMapping("/production/{id}/issue") @Transactional public String issueMaterials(@PathVariable Long id,@RequestParam(required=false) String issuedBy,@RequestParam(required=false) String notes,RedirectAttributes ra){
+  List<MaterialReservation> active=reservations.findByWorkOrderIdOrderByPartNameAsc(id).stream().filter(r->"RESERVED".equals(r.getStatus())&&r.getReservedQty().compareTo(BigDecimal.ZERO)>0).toList();
+  if(active.isEmpty()){ra.addFlashAttribute("error","There are no reserved components available to issue.");return "redirect:/production/"+id;}
+  for(MaterialReservation r:active){PartStock st=partStocks.findByPartId(r.getPartId()).orElse(null);BigDecimal qty=r.getReservedQty();if(st==null||st.getOnHandQty()==null||st.getOnHandQty().compareTo(qty)<0||(st.getReservedQty()==null?BigDecimal.ZERO:st.getReservedQty()).compareTo(qty)<0){ra.addFlashAttribute("error","Stock balance changed; no material was issued. Refresh and reconcile component inventory.");return "redirect:/production/"+id;}}
+  MaterialIssue issue=new MaterialIssue();issue.setWorkOrderId(id);issue.setIssueNo("MI-"+(System.currentTimeMillis()%100000000));issue.setIssuedBy(issuedBy);issue.setNotes(notes);issues.save(issue);
+  for(MaterialReservation r:active){PartStock st=partStocks.findByPartId(r.getPartId()).orElseThrow();BigDecimal qty=r.getReservedQty();st.setOnHandQty(st.getOnHandQty().subtract(qty));st.setReservedQty((st.getReservedQty()==null?BigDecimal.ZERO:st.getReservedQty()).subtract(qty));partStocks.save(st);MaterialIssueLine line=new MaterialIssueLine();line.setIssueId(issue.getId());line.setPartId(r.getPartId());line.setPartNo(r.getPartNo());line.setPartName(r.getPartName());line.setUnit(r.getUnit());line.setIssuedQty(qty);issueLines.save(line);r.setStatus("ISSUED");r.setReservedQty(BigDecimal.ZERO);reservations.save(r);}
+  ra.addFlashAttribute("message","Material issue "+issue.getIssueNo()+" recorded. Issued quantities have been deducted from component stock.");return "redirect:/production/"+id;
+ }
+ @PostMapping("/production/{id}/stage") public String updateStage(@PathVariable Long id,@RequestParam String stage,@RequestParam String status,@RequestParam(required=false) Integer quantity,@RequestParam(required=false) String assignedTo,@RequestParam(required=false) String remarks){
+  WorkOrder o=orders.findById(id).orElseThrow();o.setCurrentStage(stage);
+  if("Completed".equals(status) && "Tagging".equals(stage)){o.setStatus("Completed");o.setCompletedQty(o.getPlannedQty());}
+  else if(!"Completed".equals(o.getStatus()))o.setStatus("In Progress");
+  orders.save(o); StageLog log=new StageLog();log.setWorkOrderId(id);log.setStage(stage);log.setStatus(status);log.setQuantity(quantity);log.setAssignedTo(assignedTo);log.setRemarks(remarks);logs.save(log);
+  return "redirect:/production/"+id;
+ }
+}
