@@ -1,0 +1,2 @@
+package com.hmagro.plough; import org.springframework.data.jpa.repository.JpaRepository; import java.util.List;
+public interface ManufacturingBomItemRepository extends JpaRepository<ManufacturingBomItem,Long>{ List<ManufacturingBomItem> findByManufacturingBomIdOrderById(Long id); boolean existsByManufacturingBomIdAndMaterialId(Long bomId,Long materialId); boolean existsByManufacturingBomIdAndComponentPartId(Long bomId,Long partId); }

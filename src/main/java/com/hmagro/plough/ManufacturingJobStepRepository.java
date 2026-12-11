@@ -1,0 +1,1 @@
+package com.hmagro.plough; import org.springframework.data.jpa.repository.JpaRepository; import java.util.List; public interface ManufacturingJobStepRepository extends JpaRepository<ManufacturingJobStep,Long>{ List<ManufacturingJobStep> findByManufacturingOrderIdOrderBySequenceNo(Long id); }
