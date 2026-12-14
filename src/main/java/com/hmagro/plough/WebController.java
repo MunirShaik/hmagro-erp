@@ -4,6 +4,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 import java.time.LocalDate; import java.time.LocalDateTime; import java.math.BigDecimal; import java.util.*; import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.util.CellRangeAddressList;
 import java.io.InputStream;
 import java.io.IOException;
 @Controller
@@ -17,9 +18,58 @@ public class WebController {
   model.addAttribute("lowStock",materials.findAll().stream().filter(m->m.getStockQty()!=null && m.getReorderLevel()!=null && m.getStockQty().compareTo(m.getReorderLevel())<=0).toList());
   model.addAttribute("orders",orders.findAll()); model.addAttribute("stages",STAGES); return "dashboard";
  }
- @GetMapping("/parts") public String parts(@RequestParam(required=false) String q,Model model){
-  model.addAttribute("parts",q==null||q.isBlank()?parts.findAll():parts.findByNameContainingIgnoreCaseOrPartNoContainingIgnoreCase(q,q));
-  model.addAttribute("q",q); return "parts";
+ @GetMapping("/parts") public String parts(@RequestParam(required=false) String q,@RequestParam(required=false) String type,Model model){
+  List<Part> all=q==null||q.isBlank()?parts.findAll():parts.findByNameContainingIgnoreCaseOrPartNoContainingIgnoreCase(q,q);
+  if(type!=null&&!type.isBlank()) all=all.stream().filter(p->type.equalsIgnoreCase(p.getComponentType())).toList();
+  model.addAttribute("parts",all); model.addAttribute("q",q); model.addAttribute("type",type);
+  model.addAttribute("allPartCount",parts.count());
+  model.addAttribute("unclassifiedCount",parts.findAll().stream().filter(p->"UNCLASSIFIED".equals(p.getComponentType())).count());
+  model.addAttribute("componentTypes",List.of("UNCLASSIFIED","PURCHASED","MANUFACTURED","SUB_ASSEMBLY"));
+  return "parts";
+ }
+ @GetMapping("/parts/classification-template") public void classificationTemplate(jakarta.servlet.http.HttpServletResponse response) throws IOException {
+  writePartClassificationWorkbook(response,"HM_Agro_Part_Classification_Template.xlsx",true);
+ }
+ @GetMapping("/parts/export-classification") public void exportPartClassification(jakarta.servlet.http.HttpServletResponse response) throws IOException {
+  writePartClassificationWorkbook(response,"HM_Agro_Parts_Classification_Export.xlsx",false);
+ }
+ private void writePartClassificationWorkbook(jakarta.servlet.http.HttpServletResponse response,String filename,boolean template) throws IOException {
+  response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  response.setHeader("Content-Disposition","attachment; filename=\""+filename+"\"");
+  try(Workbook wb=new org.apache.poi.xssf.usermodel.XSSFWorkbook()) {
+   Sheet sh=wb.createSheet("Part Classification"); Row h=sh.createRow(0);
+   String[] headers={"Part No","Part Name","Category","Subcategory","Component Type","Preferred Supply Mode","Notes"};
+   CellStyle hs=wb.createCellStyle(); Font f=wb.createFont(); f.setBold(true); hs.setFont(f); hs.setFillForegroundColor(IndexedColors.LIGHT_GREEN.getIndex()); hs.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+   for(int c=0;c<headers.length;c++){Cell cell=h.createCell(c);cell.setCellValue(headers[c]);cell.setCellStyle(hs);}
+   int r=1; for(Part part:parts.findAll()) {Row row=sh.createRow(r++); row.createCell(0).setCellValue(nvl(part.getPartNo()));row.createCell(1).setCellValue(nvl(part.getName()));row.createCell(2).setCellValue(nvl(part.getCategory()));row.createCell(3).setCellValue(nvl(part.getSubCategory()));row.createCell(4).setCellValue(template?"":nvl(part.getComponentType()));row.createCell(5).setCellValue(template?"":nvl(part.getPreferredSupplyMode()));row.createCell(6).setCellValue("");}
+   if(template){DataValidationHelper helper=sh.getDataValidationHelper();DataValidationConstraint types=helper.createExplicitListConstraint(new String[]{"UNCLASSIFIED","PURCHASED","MANUFACTURED","SUB_ASSEMBLY"});DataValidation typeValidation=helper.createValidation(types,new CellRangeAddressList(1,Math.max(200,parts.findAll().size()+50),4,4));typeValidation.setShowErrorBox(true);sh.addValidationData(typeValidation);DataValidationConstraint modes=helper.createExplicitListConstraint(new String[]{"SUPPLIER","IN_HOUSE"});DataValidation modeValidation=helper.createValidation(modes,new CellRangeAddressList(1,Math.max(200,parts.findAll().size()+50),5,5));modeValidation.setShowErrorBox(true);sh.addValidationData(modeValidation);}
+   for(int c=0;c<headers.length;c++)sh.autoSizeColumn(c);
+   sh.setColumnWidth(1,Math.max(sh.getColumnWidth(1),8500));sh.setColumnWidth(6,5000);sh.createFreezePane(0,1); wb.write(response.getOutputStream());
+  }
+ }
+ private String nvl(String value){return value==null?"":value;}
+ @PostMapping("/parts/import-classification") @Transactional public String importPartClassification(@RequestParam("file") MultipartFile file,RedirectAttributes ra){
+  if(file==null||file.isEmpty()){ra.addFlashAttribute("error","Choose a completed classification Excel file first.");return "redirect:/parts";}
+  Set<String> allowedTypes=Set.of("UNCLASSIFIED","PURCHASED","MANUFACTURED","SUB_ASSEMBLY"); Set<String> allowedModes=Set.of("SUPPLIER","IN_HOUSE");
+  Map<String,Part> byNo=new HashMap<>();for(Part p:parts.findAll())if(p.getPartNo()!=null)byNo.put(p.getPartNo().trim().toUpperCase(Locale.ROOT),p);
+  List<String> errors=new ArrayList<>();int updated=0;
+  try(InputStream in=file.getInputStream();Workbook wb=WorkbookFactory.create(in)){
+   Sheet sh=wb.getSheet("Part Classification");if(sh==null)sh=wb.getSheetAt(0);if(sh==null||sh.getLastRowNum()<1){ra.addFlashAttribute("error","The workbook has no classification rows.");return "redirect:/parts";}
+   DataFormatter fmt=new DataFormatter();Row header=sh.getRow(0);Map<String,Integer> cols=new HashMap<>();if(header!=null)for(Cell c:header){String key=fmt.formatCellValue(c).trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z]","");cols.put(key,c.getColumnIndex());}
+   Integer noCol=cols.get("partno"),typeCol=cols.get("componenttype"),modeCol=cols.get("preferredsupplymode");
+   if(noCol==null||typeCol==null){ra.addFlashAttribute("error","Required headers: Part No and Component Type. Download the template and keep its headers unchanged.");return "redirect:/parts";}
+   Set<String> seen=new HashSet<>();
+   for(int ri=1;ri<=sh.getLastRowNum();ri++){Row row=sh.getRow(ri);if(row==null)continue;String no=fmt.formatCellValue(row.getCell(noCol)).trim();String type=fmt.formatCellValue(row.getCell(typeCol)).trim().toUpperCase(Locale.ROOT);String mode=modeCol==null?"":fmt.formatCellValue(row.getCell(modeCol)).trim().toUpperCase(Locale.ROOT);
+    if(no.isBlank()&&type.isBlank()&&mode.isBlank())continue;int excelRow=ri+1;String key=no.toUpperCase(Locale.ROOT);
+    if(no.isBlank()){errors.add("Row "+excelRow+": Part No is required.");continue;}if(!seen.add(key)){errors.add("Row "+excelRow+": duplicate Part No "+no+".");continue;}Part part=byNo.get(key);if(part==null){errors.add("Row "+excelRow+": Part No "+no+" was not found.");continue;}
+    if(!type.isBlank()){if(!allowedTypes.contains(type)){errors.add("Row "+excelRow+": invalid Component Type "+type+".");continue;}part.setComponentType(type);}
+    if(!mode.isBlank()){if(!allowedModes.contains(mode)){errors.add("Row "+excelRow+": Preferred Supply Mode must be SUPPLIER or IN_HOUSE.");continue;}part.setPreferredSupplyMode(mode);}
+    if("PURCHASED".equals(part.getComponentType()))part.setPreferredSupplyMode("SUPPLIER");else if("MANUFACTURED".equals(part.getComponentType())||"SUB_ASSEMBLY".equals(part.getComponentType()))part.setPreferredSupplyMode("IN_HOUSE");
+    parts.save(part);updated++;
+   }
+  }catch(Exception ex){ra.addFlashAttribute("error","Could not read the Excel file: "+ex.getMessage());return "redirect:/parts";}
+  if(!errors.isEmpty())ra.addFlashAttribute("error","Updated "+updated+" part(s). Some rows need correction: "+String.join(" | ",errors.subList(0,Math.min(errors.size(),8))));else ra.addFlashAttribute("message","Successfully classified "+updated+" part(s). Existing stock and BOM records were not changed.");
+  return "redirect:/parts";
  }
  @GetMapping("/parts/new") public String newPart(Model m){m.addAttribute("part",new Part());m.addAttribute("componentTypes",List.of("UNCLASSIFIED","PURCHASED","MANUFACTURED","SUB_ASSEMBLY"));return "part-form";}
  @PostMapping("/parts/save") public String savePart(@ModelAttribute Part p,RedirectAttributes ra){parts.save(p);ra.addFlashAttribute("message","Part saved successfully.");return "redirect:/parts";}

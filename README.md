@@ -1,101 +1,113 @@
-# HM Agro – Plough Manufacturing Management
+# HM Agro Plough Manufacturing – Hybrid Manufacturing Edition
 
-Spring Boot 3.5 / Java 21 / PostgreSQL / Thymeleaf application.
+Spring Boot 3.5.7 · Java 21 · Maven · PostgreSQL · Thymeleaf · Apache POI
 
-## Included in this starter
-- Dashboard for parts, raw materials, active production orders and low-stock alerts.
-- Parts Master seeded from the supplied `Plough_Parts_Filled.xlsx` (178 records).
-- Raw Material register with grade, specification, unit, stock, reorder level, rate and storage location.
-- Production order creation and tracking.
-- Stage update log with operator, quantity, status and remarks.
-- Standard workflow: Material Planning → Cutting → Drilling → Bending/Forming → Machining → Fabrication → Welding → Sub-Assembly → Final Assembly → Quality Inspection → Painting → Tagging → Finished Goods.
+This project continues the latest HM Agro inventory-import application. It retains Parts Master, Raw Materials, Component Inventory, Excel stock import, finished-product BOMs, production orders, material planning, component reservation/issue, quality and finishing screens.
+
+## Download / local URLs
+
+After starting the application locally:
+- Dashboard: http://localhost:8080/
+- Parts Master: http://localhost:8080/parts
+- Raw Materials: http://localhost:8080/materials
+- Component Inventory: http://localhost:8080/inventory
+- Material Planning: http://localhost:8080/material-planning
+- Procurement overview: http://localhost:8080/procurement
+- Component Manufacturing BOMs: http://localhost:8080/manufacturing-bom
+- Manufacturing Orders / workshop job cards: http://localhost:8080/manufacturing-orders
+- Finished-product BOM: http://localhost:8080/bom
+- Production Orders: http://localhost:8080/production
+- Quality Inspection: http://localhost:8080/quality
+- Painting & Tagging: http://localhost:8080/finishing
 
 ## Requirements
-- Java 21
+
+- JDK 21
 - Maven 3.9+
 - PostgreSQL 14+
+- STS / Eclipse or IntelliJ IDEA
 
 ## Database setup
+
+Create a database named `hmagro_plough` in PostgreSQL:
+
 ```sql
 CREATE DATABASE hmagro_plough;
 ```
 
-Default local connection is `jdbc:postgresql://localhost:5432/hmagro_plough`, username `postgres`, password `postgres`.
+Default local connection:
+- JDBC URL: `jdbc:postgresql://localhost:5432/hmagro_plough`
+- Username: `postgres`
+- Password: `postgres`
 
-Set environment variables to override:
-- `DB_URL`
-- `DB_USERNAME`
-- `DB_PASSWORD`
-- `PORT`
+Change these in `src/main/resources/application.properties` or set environment variables `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`. The app listens on port 8080 by default; `PORT` can override it.
 
-## Run
-```bash
-mvn spring-boot:run
-```
-Open http://localhost:8080
+## Upgrade an existing HM Agro database
 
-On first startup, the application imports the 178 parts from `src/main/resources/data/plough-parts.csv`. It only seeds when the parts table is empty. Hibernate creates/updates the tables automatically (`ddl-auto=update`).
+1. Back up your existing database first.
+2. Open pgAdmin → `hmagro_plough` → Query Tool.
+3. Run `database/multi-level-manufacturing-upgrade.sql`. This makes the existing manufacturing recipe lines compatible with raw-material or child-component inputs.
+4. Start the updated app. Hibernate creates the new `manufacturing_orders` and `manufacturing_job_steps` tables.
+5. Do not run the optional demo SQL against live stock unless you deliberately want sample records.
 
-## Important scope notes
-This is a working first version / foundation. It provides editable master data, material stock balances, production orders and stage history. It does **not yet** automatically deduct material consumption, manage supplier purchase orders or invoices, calculate a bill of materials, or generate finished-goods serial labels. Those should be implemented as the next phase after confirming your actual plough BOM and shop-floor process. Stage names are starter defaults and can be customized in code.
+For a brand-new database, create it and start the app; Hibernate creates the tables. The migration SQL is only needed when upgrading the existing v1.1 database because its `material_id` column was originally NOT NULL.
 
-## Load sample data for screen validation
+## Run in STS
 
-1. Start the Spring Boot application once so Hibernate can create/update the PostgreSQL tables.
-2. Open pgAdmin, select the `hmagro_plough` database, open Query Tool, and run `database/sample-data.sql`.
-3. Refresh the app. The Dashboard, Raw Materials, Procurement, Production Orders, Quality Inspection, and Painting & Tagging screens should now show sample records.
-4. The script is designed to be re-run without duplicating its sample materials, demo work orders, or stage-history rows.
+1. Extract the ZIP.
+2. In STS choose File → Import → Maven → Existing Maven Projects.
+3. Select the extracted project folder containing `pom.xml`.
+4. Right-click the project → Maven → Update Project.
+5. Configure PostgreSQL credentials in `application.properties`.
+6. Run `HmAgroApplication.java` as Spring Boot App.
+7. Open http://localhost:8080.
 
-The records are synthetic and labelled `[SAMPLE]` in work-order notes and stage remarks. They are for UI/workflow validation only, not actual stock or accounting records.
+You can also run `run-local.bat` on Windows after installing Maven and PostgreSQL, or execute `mvn spring-boot:run` in the project directory.
 
+## Item classification and inventory design
 
-## Bill of Materials (BOM)
+- **Parts Master**: the catalogue/identity of components used in products. It is not a stock balance.
+- **Raw Materials**: purchased input materials such as MS plate, flat, angle, channel and round bar, tracked in their appropriate units.
+- **Component Inventory**: physical stock of ready purchased or manufactured parts/sub-assemblies.
+- Part Component Type: `UNCLASSIFIED`, `PURCHASED`, `MANUFACTURED`, `SUB_ASSEMBLY`.
+- Existing parts are intentionally left `UNCLASSIFIED`; review each item and classify it based on your real sourcing/workshop process.
+- A part such as Boot Bottom Assembly belongs in Parts Master as a `SUB_ASSEMBLY` or `MANUFACTURED` part. Its recipe can contain raw-material lines and/or child-component lines.
+- Finished-product BOM remains separate and lists the parts/sub-assemblies required per complete plough.
 
-The BOM module lets you define one component list per product model. Create a BOM using the same model code entered on a production order (for example `HM-HRMB-2B`), then add components from the imported Parts Master and enter quantity per finished plough.
+## Seasonal and order-based manufacturing
 
-When you open a production order, the app matches its model code to the BOM and calculates each component requirement as:
+Open **Manufacturing Orders** and create an order for a `MANUFACTURED` or `SUB_ASSEMBLY` part:
+- `STOCK_BUILD`: manufacture ahead of the season and post accepted components into Component Inventory for later use.
+- `ORDER_SHORTAGE`: manufacture a required quantity against an off-season customer / production requirement. The optional linked production-order ID is a reference.
 
-`Quantity required = Quantity per plough × Planned production quantity`
+When a manufacturing order is created, its job card is populated from the operation sequence configured in that component's manufacturing BOM. The operator can update each step to Pending, In Progress, Completed or Blocked, and record worker and remarks.
 
-### Sample validation data
+When posting accepted output, the application:
+1. Requires all generated job-card steps to be completed (if operations are configured).
+2. Checks the raw-material and child-component input balances and unit matches for the accepted quantity.
+3. If any input is short or has a unit mismatch, it makes no stock changes.
+4. Deducts the BOM inputs in a transaction.
+5. Adds accepted output units to Component Inventory.
+6. Supports partial accepted-output postings up to the remaining planned quantity.
 
-Run `database/sample-data.sql` after starting the application once, so Hibernate has created the tables. The script adds demo raw materials, production orders, stage logs and two sample BOMs. It is safe to re-run without duplicating the demo keys.
+**Important:** Enter only approved BOM quantities and verified stock. The system currently performs direct recipe-line consumption. Child-component lines consume existing child-component stock; it does not automatically explode multiple lower-level BOMs and raise all dependent manufacturing orders recursively. Plan and create child-component manufacturing orders separately where required.
 
-**Important:** The quantities in the sample BOMs are illustrative only. They are not approved engineering specifications. Replace them with your actual measured/approved quantities before using BOM figures for purchasing or production. This version calculates component requirements only; it does not reserve or deduct inventory automatically.
+## Component inventory Excel import
 
+- Download the `.xlsx` template from Component Inventory.
+- Fill the `Inventory Upload` sheet. Keep the sheet name and headers unchanged: `Part No`, `Part Name`, `Physical Qty`, `Unit`, `Location`.
+- The import matches by Part No. It validates duplicate/unknown part numbers, quantities, units and existing reservations.
+- Import is all-or-nothing. For listed parts, Physical Qty replaces on-hand stock; reserved quantity is preserved. Omitted parts are unchanged.
 
-## Component inventory, material planning and issue control
+## Existing material planning controls
 
-This phase adds a separate **Component Inventory** for parts from Parts Master. It is intentionally separate from the **Raw Materials** register (MS flats, angles, channels, plates, etc.). The current product BOM contains part/component lines, not raw-material consumption recipes, so this phase calculates stock needs for BOM components only. Raw-material planning will require approved raw-material usage/yield definitions for each manufactured component.
+- Finished-product BOM requirements are compared against component inventory.
+- Reservations are all-or-nothing and material issue deducts reserved component quantities.
+- Raw material inventory is separate from component inventory.
+- Raw-material consumption for a manufactured component is defined in its component manufacturing BOM and is deducted when a Manufacturing Order is completed.
 
-### Workflow
-1. Open **Component Inventory** and enter verified physical on-hand quantities for stocked parts. Parts without a stock record are treated as zero stock.
-2. Open a Production Order. **Material planning & stock availability** compares BOM requirements with on-hand, already-reserved, available and shortage quantities.
-3. Choose **Reserve all required components**. Reservation is all-or-nothing: it will not reserve partially if any component is short.
-4. When the workshop physically receives the materials, choose **Record material issue**. This creates an issue record and deducts the reserved quantity from component on-hand stock.
+## Scope and operational cautions
 
-The application does not deduct stock merely because a production order is created or a reservation is made. Reservation reduces available stock but does not reduce on-hand stock. Material issue reduces both on-hand and reserved stock. The issue action currently issues the full reserved quantity in one transaction; partial issues, returns, scrap and raw-material cutting yield are future enhancements.
+This is a local ERP application foundation and workflow implementation, not a certified accounting or production-control system. The current Procurement screen is a stock/reorder overview; full supplier master, purchase requisitions, purchase orders, goods receipt notes, supplier invoices and payment reconciliation are not yet implemented. Manufacturing costing, scrap/yield, rework, returns, barcode/serial labels and recursive multi-level shortage explosion are also future work. Validate the application and your engineering BOMs with a test database before using it for live production.
 
-**Important:** Set component stock from a verified physical count. Do not use the illustrative BOM quantities for live production until engineering quantities are confirmed. Existing raw-material stock and component stock are independent balances.
-
-
-## Material planning and component inventory
-- Component Inventory maintains on-hand, reserved, available and location quantities for Parts Master items.
-- Material Planning summarizes open work orders, BOM coverage and shortage lines.
-- A work order can reserve all BOM component quantities only when every component is available and the stock unit matches the BOM unit.
-- Recording a material issue deducts the reserved quantities from component stock and stores an issue header and line history.
-- Raw Materials (MS flats, angles, channels, sheets, etc.) remain a separate inventory class. Their consumption is not inferred from the component BOM; add approved raw-material usage mapping before using that calculation.
-- Enter verified opening stock balances before trying to reserve demo orders. Demo BOM quantities remain illustrative until approved by engineering.
-
-Optional database script: `database/material-planning-schema.sql` creates the component stock, reservation and material issue tables. Run it only if you prefer explicit SQL setup; Hibernate also creates these tables at startup.
-
-
-## Deploy / first-use checklist for this phase
-1. Deploy this updated project to the same PostgreSQL database as the current app.
-2. Start the app once. With `spring.jpa.hibernate.ddl-auto=update`, Hibernate creates `part_stock`, `material_reservations`, `material_issues` and `material_issue_lines`.
-3. Open **Component Inventory** and enter verified physical balances for the component parts you actually have. Do not use sample quantities as opening stock.
-4. Open **Material Planning** to review all open orders. Open an order to inspect the component-by-component stock calculation.
-5. Use **Reserve all required components** only after the BOM and physical stock balances have been verified.
-6. Use **Record material issue** when the store physically hands the reserved parts to the workshop. The issue deducts stock and records an issue slip with its component lines.
-
-The optional SQL schema file is for manual database setup only. Do not run it if Hibernate has already created the tables unless you want an explicit schema check; it uses `IF NOT EXISTS`.
+The project includes the 178-part CSV seed from the prior project. It seeds only when Parts Master is empty. It does not infer purchased/manufactured classifications from the part names.
